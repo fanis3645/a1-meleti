@@ -1,4 +1,4 @@
-const CACHE="a1-v13-20261229";
+const CACHE="a1-v14-20261230";
 const SHELL="./index.html";
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
