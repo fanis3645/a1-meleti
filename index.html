@@ -190,8 +190,8 @@
     <button class="navbtn" data-tab="stats" type="button"><strong>Σ</strong>Στατιστικά</button>
   </nav>
   <script>
-    const APP_VER = "v16";
-    const DATA_VER = "v15";
+    const APP_VER = "v17";
+    const DATA_VER = "v17";
     const CHAPTERS = [
       { part:"np", sheet:"ΕΠΕΝΔΥΤΙΚΕΣ ΥΠΗΡΕΣΙΕΣ", title:"Επενδυτικές υπηρεσίες", draw:12, draw20:6 },
       { part:"np", sheet:"ΠΡΟΣΤΑΣΙΑ", title:"Κατάχρηση αγοράς", draw:6, draw20:3 },
@@ -218,7 +218,7 @@
     const PAPERS = [
       { id:"np", part:"np", tag:"ΝΠ", count:700, title:"Νομοθετικό πλαίσιο", short:"Νομοθετικό", sub:"700 · WHY", blurb:"Νόμοι, αγορές, συλλογικές επενδύσεις, κατάχρηση, νομιμοποίηση." },
       { id:"a1", part:"a1", tag:"α1", count:701, title:"Ειδικά Θέματα α1 (Λήψη & διαβίβαση)", short:"α1 Εντολές", sub:"701 ερ.", blurb:"Στατιστική, απόδοση, αγορές, συναλλαγές, μετοχές, ομόλογα, αμοιβαία." },
-      { id:"b1", part:"b1", tag:"β1", count:702, title:"Ειδικά Θέματα β1 (Συμβουλές σε κινητές αξίες)", short:"β1 Συμβουλές", sub:"702 ερ.", blurb:"Μακροοικονομικά, χρηματαγορές, μετοχές, ομολογίες, τιτλοποίηση." }
+      { id:"b1", part:"b1", tag:"β1", count:702, title:"Ειδικά Θέματα β1 (Συμβουλές σε κινητές αξίες)", short:"β1 Συμβουλές", sub:"702 · WHY", blurb:"Μακροοικονομικά, χρηματαγορές, μετοχές, ομολογίες, τιτλοποίηση." }
     ];
     const VALID_PAPERS = new Set(["np", "a1", "b1"]);
     const PAPER_CACHE = Object.create(null);
@@ -1017,7 +1017,7 @@
         ? "Στόχος 2 βδομάδες πριν: ~" + pace + " νέες/μέρα" + (ds.today.fresh >= pace ? ' · <span class="pass">✓ Έπιασες τον στόχο!</span>' : " (μένουν " + (pace - ds.today.fresh) + " νέες σήμερα)")
         : examHeadline(p);
       app.innerHTML = `
-        <p class="kicker">${esc(meta.short)} · έκδοση 16 · ${dLeft} μέρες ως 6 Μαρ 2027</p>
+        <p class="kicker">${esc(meta.short)} · έκδοση 17 · ${dLeft} μέρες ως 6 Μαρ 2027</p>
         <h1>Μικρές παρτίδες, μόνιμη μάθηση</h1>
         ${renderPaperSwitch()}
         <p class="sub">${unseen > 0 ? "Κάθε λάθος ξαναβγαίνει στο τέλος της παρτίδας και σβήνει όταν το λύσεις σωστά με την πρώτη σε επόμενη συνεδρία." : "Έχεις δει όλη την τράπεζα αυτής της ενότητας! Κράτα ζωντανές τις επαναλήψεις και κλείσε τα ενεργά λάθη."}</p>
