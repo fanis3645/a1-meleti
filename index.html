@@ -173,6 +173,12 @@
     .zoom-card { background: #fff; border-radius: 12px; padding: 10px; max-width: 100%; max-height: 84vh; overflow: auto; -webkit-overflow-scrolling: touch; }
     .zoom-card img { display: block; max-width: none; width: min(960px, 92vw); height: auto; }
     .loading-card { text-align: center; padding: 28px 16px; color: var(--muted); }
+    .seg.seg3 { grid-template-columns: repeat(3, 1fr); }
+    .ch:disabled { opacity: 0.45; cursor: default; }
+    .delta-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13.5px; padding: 4px 0; }
+    .delta-row + .delta-row { border-top: 1px solid #f0e8da; }
+    .mode-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; }
+    .mode-head span { color: var(--muted); font-size: 12px; }
   </style>
 </head>
 <body>
@@ -184,7 +190,8 @@
     <button class="navbtn" data-tab="stats" type="button"><strong>Σ</strong>Στατιστικά</button>
   </nav>
   <script>
-    const APP_VER = "v15";
+    const APP_VER = "v16";
+    const DATA_VER = "v15";
     const CHAPTERS = [
       { part:"np", sheet:"ΕΠΕΝΔΥΤΙΚΕΣ ΥΠΗΡΕΣΙΕΣ", title:"Επενδυτικές υπηρεσίες", draw:12, draw20:6 },
       { part:"np", sheet:"ΠΡΟΣΤΑΣΙΑ", title:"Κατάχρηση αγοράς", draw:6, draw20:3 },
@@ -241,6 +248,7 @@
       if (!db.daily || typeof db.daily !== "object") db.daily = {};
       if (typeof db.sessions !== "number" || db.sessions < 0) db.sessions = 0;
       if (![5, 10, 15, 0].includes(db.chapterBatch)) db.chapterBatch = 10;
+      if (!["mix", "fresh", "misses"].includes(db.chapterMode)) db.chapterMode = "mix";
       if (!VALID_PAPERS.has(db.activePaper)) db.activePaper = "np";
     }
     ensureDbShape();
@@ -291,7 +299,7 @@
       const p = VALID_PAPERS.has(part) ? part : "np";
       if (PAPER_CACHE[p]) return PAPER_CACHE[p];
       if (PAPER_PROMISES[p]) return PAPER_PROMISES[p];
-      const url = "./data/" + p + ".json?v=" + APP_VER;
+      const url = "./data/" + p + ".json?v=" + DATA_VER;
       const promise = (async () => {
         const res = await fetch(url);
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -424,7 +432,7 @@
       let out = "";
       if (item.q) out += `<h2 class="q-stem">${esc(item.q)}</h2>`;
       if (item.img) {
-        const src = "./assets/b1/" + encodeURIComponent(item.img) + "?v=" + APP_VER;
+        const src = "./assets/b1/" + encodeURIComponent(item.img) + "?v=" + DATA_VER;
         out += `<div class="q-img-wrap" data-zoom="${src}" role="button" tabindex="0" aria-label="Μεγέθυνση εικόνας ερώτησης">
           <img class="q-img" src="${src}" loading="lazy" decoding="async" alt="Δεδομένα ερώτησης ${item.n}" />
           <span class="q-img-hint">Πάτα για μεγέθυνση</span>
@@ -469,6 +477,10 @@
       const raw = db.answers[it.id];
       if (!raw || !raw.tries) return false;
       return raw.activeMiss !== undefined ? !!raw.activeMiss : !raw.lastOk;
+    }
+    function isUnseen(it) {
+      const raw = db.answers[it.id];
+      return !raw || !raw.tries;
     }
     function isCalendarDue(it) {
       const raw = db.answers[it.id];
@@ -630,6 +642,8 @@
         fixedInRetry: session.fixedInRetry || 0,
         firstCorrect: session.firstCorrect || 0,
         firstSeen: session.firstSeen || {},
+        startMisses: typeof session.startMisses === "number" ? session.startMisses : null,
+        startSeen: typeof session.startSeen === "number" ? session.startSeen : null,
         currentId: session.view ? session.view.item.id : null,
         pick: session.pick || null,
         note: session.note || "",
@@ -841,13 +855,19 @@
       };
 
       const reviewCap = Math.ceil(cap * 0.4);
-      const reviewPool = due.concat(misses);
-      for (const it of reviewPool) {
+      const missTarget = misses.length ? Math.min(misses.length, Math.max(1, Math.round(reviewCap * 0.7))) : 0;
+      for (let i = 0; i < missTarget && chosen.length < reviewCap; i++) add(misses[i]);
+      for (const it of due) {
+        if (chosen.length >= reviewCap) break;
+        add(it);
+      }
+      for (const it of misses) {
         if (chosen.length >= reviewCap) break;
         add(it);
       }
       for (const it of fresh) add(it);
-      for (const it of reviewPool) add(it);
+      for (const it of misses) add(it);
+      for (const it of due) add(it);
       if (chosen.length < cap) {
         const fallback = items.filter((it) => !used.has(it.id)).sort((a, b) => {
           const ra = db.answers[a.id] || {}, rb = db.answers[b.id] || {};
@@ -865,6 +885,7 @@
     function startList(items, label, mode, extra) {
       if (!items.length) { alert("Δεν υπάρχουν ερωτήσεις σε αυτή την ομάδα."); return; }
       const part = (extra && extra.part) || (items[0] && items[0].part) || activePart();
+      const allPart = partItems(part);
       session = {
         label,
         part,
@@ -878,6 +899,8 @@
         firstSeen: {},
         missedItems: [],
         fixedInRetry: 0,
+        startMisses: activeMissCount(allPart),
+        startSeen: seenCount(allPart),
         view: null,
         pick: null,
         note: "",
@@ -892,7 +915,7 @@
     }
     function startRandom(n, part) {
       const p = part || activePart();
-      startList(pickSet(partItems(p), n), n + " ερωτήσεις", "practice", { part: p });
+      startList(pickSet(partItems(p), n), n + " μικτές ερωτήσεις", "practice", { part: p });
     }
     function startAnalogic5(part) {
       const p = part || activePart();
@@ -914,8 +937,21 @@
       }
       startList(shuffle(items), "Τεστ 5 ερωτήσεων", "quiz5", { part: p });
     }
-    function startChapter(ch, n) {
+    function startChapter(ch, n, mode) {
+      const m = mode || "mix";
       const items = chapterItems(ch);
+      if (m === "misses") {
+        const pool = shuffle(items.filter(isActiveMiss));
+        const list = n === 0 ? pool : pool.slice(0, n);
+        startList(list, ch.title + " · Λάθη", "chapter-misses", { part: ch.part, chapterSheet: ch.sheet });
+        return;
+      }
+      if (m === "fresh") {
+        const pool = shuffle(items.filter(isUnseen));
+        const list = n === 0 ? pool : pool.slice(0, n);
+        startList(list, ch.title + " · Νέες", "chapter-fresh", { part: ch.part, chapterSheet: ch.sheet });
+        return;
+      }
       const count = n === 0 ? items.length : Math.min(n, items.length);
       startList(pickSet(items, count), ch.title, "chapter", { part: ch.part, chapterSheet: ch.sheet });
     }
@@ -923,7 +959,13 @@
       const p = part || activePart();
       const misses = shuffle(partItems(p).filter(isActiveMiss));
       const list = n > 0 ? misses.slice(0, n) : misses;
-      startList(list, "Διόρθωση λαθών", "misses", { part: p });
+      startList(list, "Μόνο λάθη", "misses", { part: p });
+    }
+    function startFresh(n, part) {
+      const p = part || activePart();
+      const fresh = shuffle(partItems(p).filter(isUnseen));
+      const list = n > 0 ? fresh.slice(0, n) : fresh;
+      startList(list, "Μόνο νέες", "fresh", { part: p });
     }
     function startFlags(part) {
       const p = part || activePart();
@@ -975,10 +1017,10 @@
         ? "Στόχος 2 βδομάδες πριν: ~" + pace + " νέες/μέρα" + (ds.today.fresh >= pace ? ' · <span class="pass">✓ Έπιασες τον στόχο!</span>' : " (μένουν " + (pace - ds.today.fresh) + " νέες σήμερα)")
         : examHeadline(p);
       app.innerHTML = `
-        <p class="kicker">${esc(meta.short)} · έκδοση 15 · ${dLeft} μέρες ως 6 Μαρ 2027</p>
+        <p class="kicker">${esc(meta.short)} · έκδοση 16 · ${dLeft} μέρες ως 6 Μαρ 2027</p>
         <h1>Μικρές παρτίδες, μόνιμη μάθηση</h1>
         ${renderPaperSwitch()}
-        <p class="sub">${unseen > 0 ? "Κάθε λάθος ξαναβγαίνει αμέσως στο τέλος της παρτίδας και είναι διαθέσιμο όποτε θες." : "Έχεις δει όλη την τράπεζα αυτής της ενότητας! Κράτα ζωντανές τις επαναλήψεις και κλείσε τα ενεργά λάθη."}</p>
+        <p class="sub">${unseen > 0 ? "Κάθε λάθος ξαναβγαίνει στο τέλος της παρτίδας και σβήνει όταν το λύσεις σωστά με την πρώτη σε επόμενη συνεδρία." : "Έχεις δει όλη την τράπεζα αυτής της ενότητας! Κράτα ζωντανές τις επαναλήψεις και κλείσε τα ενεργά λάθη."}</p>
         <div class="grid">
           <div class="stat"><b>${seen}/${pTot}</b><span>κάλυψη τράπεζας</span></div>
           <div class="stat"><b class="${est == null ? "" : (est >= 28 ? "pass" : "fail")}">${est == null ? "–" : "~" + est + "/40"}</b><span>εκτιμώμενο σκορ</span></div>
@@ -989,22 +1031,35 @@
           <div class="row" style="margin:0;color:var(--ink)"><span>Σήμερα: <strong>${ds.today.total} ερ.</strong> (${ds.today.fresh} νέες · ${ds.today.review} παλιές)</span><span>${ds.streak >= 2 ? "🔥 " + ds.streak + " μέρες σερί" : "Μ.Ο. 7ημ: " + ds.avg7Total + "/μέρα"}</span></div>
           <p class="sub" style="margin:4px 0 0;font-size:13px">${paceMsg}</p>
         </div>
-        <p class="kicker">Γρήγορη εξάσκηση (με γύρο διόρθωσης λαθών)</p>
+        <div class="stack" style="margin-bottom:12px">
+          ${misses > 0 ? `
+            <div class="card" style="margin:0">
+              <div class="mode-head"><strong>Μόνο παλιά λάθη</strong><span>${misses} ενεργά · 0 νέες</span></div>
+              <div class="row-btns">
+                <button class="btn btn-sm" id="miss-5" type="button">${misses < 5 ? "Όλα (" + misses + ")" : "5 λάθη"}</button>
+                ${misses > 5 ? `<button class="btn btn-sm ghost" id="miss-10" type="button">${misses < 10 ? "Όλα (" + misses + ")" : "10 λάθη"}</button>` : ""}
+                ${misses > 10 ? `<button class="btn btn-sm ghost" id="miss-all" type="button">Όλα (${misses})</button>` : ""}
+              </div>
+            </div>
+          ` : ""}
+          ${unseen > 0 ? `
+            <div class="card" style="margin:0">
+              <div class="mode-head"><strong>Μόνο νέες ερωτήσεις</strong><span>${unseen} αθέατες</span></div>
+              <div class="row-btns">
+                <button class="btn btn-sm" id="fresh-5" type="button">${unseen < 5 ? "Όλες (" + unseen + ")" : "5 νέες"}</button>
+                ${unseen > 5 ? `<button class="btn btn-sm ghost" id="fresh-10" type="button">${unseen < 10 ? "Όλες (" + unseen + ")" : "10 νέες"}</button>` : ""}
+                ${unseen > 10 ? `<button class="btn btn-sm ghost" id="fresh-15" type="button">${unseen < 15 ? "Όλες (" + unseen + ")" : "15 νέες"}</button>` : ""}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+        <p class="kicker">Μικτή εξάσκηση (προτεραιότητα σε λάθη + νέες)</p>
         <div class="choices" style="margin:8px 0 12px">
           <button class="choice" data-n="5" type="button"><b>5</b><small>2 λεπτά</small></button>
           <button class="choice" data-n="10" type="button"><b>10</b><small>κλασικό</small></button>
           <button class="choice" data-n="15" type="button"><b>15</b><small>εντατικό</small></button>
         </div>
         <div class="stack">
-          ${misses > 0 ? `
-            <div class="card" style="margin:0">
-              <div class="row" style="margin:0 0 8px"><strong>Διόρθωσε τα λάθη σου</strong><span>${misses} ενεργά</span></div>
-              <div class="row-btns">
-                <button class="btn btn-sm" id="miss-5" type="button">5 λάθη</button>
-                <button class="btn btn-sm ghost" id="miss-10" type="button">${misses < 10 ? "Όλα (" + misses + ")" : "10 λάθη"}</button>
-              </div>
-            </div>
-          ` : ""}
           ${flags > 0 ? `<button class="btn ghost" id="go-flags" type="button">★ Σημαδεμένες παγίδες (${flags})<small>Όσες μάρκαρες για γρήγορο πέρασμα</small></button>` : ""}
           ${weakest ? `<button class="btn ghost" id="go-weak" type="button">Πιο αδύναμο κεφάλαιο: ${esc(weakest.ch.title)} (${weakest.accNow}%)<small>Πάτα για γρήγορη παρτίδα 5 ερωτήσεων</small></button>` : ""}
         </div>
@@ -1012,25 +1067,41 @@
       bindPaperSwitch();
       app.querySelectorAll(".choice[data-n]").forEach((b) => b.onclick = () => startRandom(Number(b.dataset.n)));
       const m5 = document.querySelector("#miss-5");
-      if (m5) m5.onclick = () => startMisses(5);
+      if (m5) m5.onclick = () => startMisses(misses < 5 ? 0 : 5);
       const m10 = document.querySelector("#miss-10");
       if (m10) m10.onclick = () => startMisses(misses < 10 ? 0 : 10);
+      const mall = document.querySelector("#miss-all");
+      if (mall) mall.onclick = () => startMisses(0);
+      const f5 = document.querySelector("#fresh-5");
+      if (f5) f5.onclick = () => startFresh(unseen < 5 ? 0 : 5);
+      const f10 = document.querySelector("#fresh-10");
+      if (f10) f10.onclick = () => startFresh(unseen < 10 ? 0 : 10);
+      const f15 = document.querySelector("#fresh-15");
+      if (f15) f15.onclick = () => startFresh(unseen < 15 ? 0 : 15);
       const gf = document.querySelector("#go-flags");
       if (gf) gf.onclick = () => startFlags();
       const gw = document.querySelector("#go-weak");
-      if (gw) gw.onclick = () => startChapter(weakest.ch, 5);
+      if (gw) gw.onclick = () => startChapter(weakest.ch, 5, "mix");
     }
 
     function chapters() {
       const p = activePart();
       const chList = partChapters(p);
       const batch = db.chapterBatch;
+      const mode = db.chapterMode || "mix";
       const buttons = chList.map((ch, i) => {
         const st = chapterStats(ch);
-        return `<button class="ch" data-i="${i}" type="button">
+        const chUnseen = Math.max(0, st.total - st.seen);
+        const avail = mode === "misses" ? st.misses : (mode === "fresh" ? chUnseen : st.total);
+        const pillHtml = mode === "misses"
+          ? `<span class="pill ${st.misses > 0 ? "bad" : "ok"}">${st.misses} λάθη</span>`
+          : (mode === "fresh"
+            ? `<span class="pill ${chUnseen > 0 ? "new" : "ok"}">${chUnseen} νέες</span>`
+            : `<span class="pill ${st.status}">${st.pillText}</span>`);
+        return `<button class="ch" data-i="${i}" type="button" ${avail === 0 ? "disabled" : ""}>
           <div class="ch-head">
             <strong>${esc(ch.title)}</strong>
-            <span class="pill ${st.status}">${st.pillText}</span>
+            ${pillHtml}
           </div>
           <div class="row">
             <span>είδες ${st.seen}/${st.total} · ${st.accNow == null ? "–" : "ευστοχία " + st.accNow + "%"} · λάθη ${st.misses}</span>
@@ -1042,21 +1113,32 @@
       app.innerHTML = `
         <h1>Κεφάλαια</h1>
         ${renderPaperSwitch()}
-        <p class="sub">Διάλεξε μέγεθος παρτίδας και πάτα ένα κεφάλαιο.</p>
-        <div class="seg">
+        <p class="sub">Διάλεξε τύπο & μέγεθος παρτίδας και πάτα ένα κεφάλαιο.</p>
+        <div class="seg seg3" data-seg="mode">
+          <button type="button" data-mode="mix" class="${mode === "mix" ? "on" : ""}">Μικτά</button>
+          <button type="button" data-mode="fresh" class="${mode === "fresh" ? "on" : ""}">Μόνο νέες</button>
+          <button type="button" data-mode="misses" class="${mode === "misses" ? "on" : ""}">Μόνο λάθη</button>
+        </div>
+        <div class="seg" data-seg="batch">
           ${[5, 10, 15, 0].map((v) => `<button type="button" data-batch="${v}" class="${batch === v ? "on" : ""}">${v === 0 ? "Όλες" : v}</button>`).join("")}
         </div>
         <div class="stack">${buttons}</div>
       `;
       bindPaperSwitch();
-      app.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
+      app.querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => {
+        db.chapterMode = b.dataset.mode;
+        save();
+        chapters();
+      });
+      app.querySelectorAll("[data-batch]").forEach((b) => b.onclick = () => {
         db.chapterBatch = Number(b.dataset.batch);
         save();
         chapters();
       });
       app.querySelectorAll(".ch").forEach((b) => b.onclick = () => {
+        if (b.disabled) return;
         const ch = chList[Number(b.dataset.i)];
-        startChapter(ch, db.chapterBatch);
+        startChapter(ch, db.chapterBatch, db.chapterMode);
       });
     }
 
@@ -1198,6 +1280,20 @@
     }
 
     function summary() {
+      const sp = session.part || activePart();
+      const allP = partItems(sp);
+      const endMisses = activeMissCount(allP);
+      const endSeen = seenCount(allP);
+      const remFresh = Math.max(0, allP.length - endSeen);
+      const sMiss = typeof session.startMisses === "number" ? session.startMisses : endMisses;
+      const sSeen = typeof session.startSeen === "number" ? session.startSeen : endSeen;
+      const dMiss = endMisses - sMiss;
+      const dSeen = endSeen - sSeen;
+      const missBadge = dMiss < 0
+        ? `<strong class="pass">${sMiss} → ${endMisses} (−${Math.abs(dMiss)})</strong>`
+        : (dMiss > 0 ? `<strong class="fail">${sMiss} → ${endMisses} (+${dMiss})</strong>` : `<strong>${endMisses} (0)</strong>`);
+      const seenBadge = `<strong>${sSeen} → ${endSeen}/${allP.length}${dSeen > 0 ? ` <span class="pass">(+${dSeen} νέες)</span>` : ""}</strong>`;
+
       const n = Object.keys(session.firstSeen).length || session.totalInitial;
       const misses = session.missedItems || [];
       const fixed = session.fixedInRetry || 0;
@@ -1206,7 +1302,7 @@
         if (!it) return "";
         const why = whyFor(m.id);
         const label = it.q ? esc(it.q) : ("Ερώτηση #" + it.n + " (με εικόνα/πίνακα)");
-        const imgTag = it.img ? `<div class="q-img-wrap" data-zoom="./assets/b1/${encodeURIComponent(it.img)}?v=${APP_VER}" style="margin:6px 0"><img class="q-img" src="./assets/b1/${encodeURIComponent(it.img)}?v=${APP_VER}" loading="lazy" decoding="async" alt="Εικόνα ερώτησης ${it.n}" /></div>` : "";
+        const imgTag = it.img ? `<div class="q-img-wrap" data-zoom="./assets/b1/${encodeURIComponent(it.img)}?v=${DATA_VER}" style="margin:6px 0"><img class="q-img" src="./assets/b1/${encodeURIComponent(it.img)}?v=${DATA_VER}" loading="lazy" decoding="async" alt="Εικόνα ερώτησης ${it.n}" /></div>` : "";
         return `<div class="miss">
           <p class="kicker">${esc(it.title)}</p>
           <div class="miss-q">${label}</div>
@@ -1215,6 +1311,37 @@
           ${why ? `<div class="miss-why"><strong>Γιατί:</strong> ${esc(why)}</div>` : ""}
         </div>`;
       }).join("");
+
+      const sCh = session.chapterSheet ? CHAPTERS.find((c) => c.part === sp && c.sheet === session.chapterSheet) : null;
+      const chMissRem = sCh ? chapterItems(sCh).filter(isActiveMiss).length : 0;
+      const chFreshRem = sCh ? chapterItems(sCh).filter(isUnseen).length : 0;
+      let contHtml = "";
+      if (session.mode === "misses") {
+        contHtml = endMisses === 0
+          ? `<div class="card"><strong class="pass">Καθάρισες όλα τα ενεργά λάθη αυτής της ενότητας!</strong></div><div class="stack"><div class="row-btns">${remFresh > 0 ? `<button class="btn" id="again-5" type="button">${Math.min(5, remFresh)} νέες</button>` : ""}<button class="btn ghost" id="again-10" type="button">5 μικτές</button></div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`
+          : `<div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">Άλλα ${Math.min(5, endMisses)} λάθη</button>${endMisses > 5 ? `<button class="btn ghost" id="again-10" type="button">Άλλα ${Math.min(10, endMisses)} λάθη</button>` : ""}</div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
+      } else if (session.mode === "fresh") {
+        contHtml = remFresh === 0
+          ? `<div class="card"><strong class="pass">Είδες όλες τις νέες ερωτήσεις αυτής της ενότητας!</strong></div><div class="stack"><div class="row-btns">${endMisses > 0 ? `<button class="btn" id="again-5" type="button">${Math.min(5, endMisses)} λάθη</button>` : ""}<button class="btn ghost" id="again-10" type="button">5 μικτές</button></div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`
+          : `<div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">Άλλες ${Math.min(5, remFresh)} νέες</button>${remFresh > 5 ? `<button class="btn ghost" id="again-10" type="button">Άλλες ${Math.min(10, remFresh)} νέες</button>` : ""}</div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
+      } else if (session.mode === "chapter-misses" && sCh) {
+        contHtml = chMissRem === 0
+          ? `<div class="card"><strong class="pass">Καθάρισες όλα τα λάθη στο «${esc(sCh.title)}»!</strong></div><div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">${chFreshRem > 0 ? "5 νέες (ίδιο κεφ.)" : "5 μικτές (ίδιο κεφ.)"}</button></div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`
+          : `<div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">Άλλα ${Math.min(5, chMissRem)} λάθη (κεφ.)</button>${chMissRem > 5 ? `<button class="btn ghost" id="again-10" type="button">Άλλα ${Math.min(10, chMissRem)} λάθη (κεφ.)</button>` : ""}</div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
+      } else if (session.mode === "chapter-fresh" && sCh) {
+        contHtml = chFreshRem === 0
+          ? `<div class="card"><strong class="pass">Είδες όλες τις νέες ερωτήσεις στο «${esc(sCh.title)}»!</strong></div><div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">${chMissRem > 0 ? "5 λάθη (ίδιο κεφ.)" : "5 μικτές (ίδιο κεφ.)"}</button></div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`
+          : `<div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">Άλλες ${Math.min(5, chFreshRem)} νέες (κεφ.)</button>${chFreshRem > 5 ? `<button class="btn ghost" id="again-10" type="button">Άλλες ${Math.min(10, chFreshRem)} νέες (κεφ.)</button>` : ""}</div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
+      } else {
+        contHtml = `<div class="stack">
+          <div class="row-btns">
+            <button class="btn" id="again-5" type="button">${session.mode === "chapter" ? "Άλλες 5 (ίδιο κεφ.)" : "Άλλες 5"}</button>
+            <button class="btn ghost" id="again-10" type="button">${session.mode === "chapter" ? "Άλλες 10 (ίδιο κεφ.)" : "Άλλες 10"}</button>
+          </div>
+          <button class="btn ghost" id="home" type="button">Αρχική</button>
+        </div>`;
+      }
+
       app.innerHTML = `
         <p class="kicker">${esc(session.label)}</p>
         <h1>Τέλος συνεδρίας</h1>
@@ -1222,35 +1349,49 @@
           <div class="stat"><b class="${n && session.firstCorrect / n >= 0.7 ? "pass" : "fail"}">${session.firstCorrect}/${n}</b><span>σωστές με την πρώτη</span></div>
           <div class="stat"><b>${misses.length}</b><span>λάθη${fixed ? " (" + fixed + " διορθώθηκαν)" : ""}</span></div>
         </div>
+        <div class="card">
+          <strong style="display:block;font-size:13.5px;margin-bottom:4px">Μεταβολή παρτίδας</strong>
+          <div class="delta-row"><span>Ενεργά λάθη</span>${missBadge}</div>
+          <div class="delta-row"><span>Κάλυψη τράπεζας</span>${seenBadge}</div>
+        </div>
         ${misses.length ? `<div class="card"><strong>Κάρτα σύνοψης λαθών (${misses.length})</strong><p class="sub" style="margin:2px 0 8px">Ρίξε μια γρήγορη ματιά 10 δευτερολέπτων πριν φύγεις.</p>${missCards}</div>` : `<div class="card"><strong class="pass">Άψογα! Κανένα λάθος σε αυτή την παρτίδα.</strong></div>`}
-        ${session.mode === "misses" ? (() => {
-          const rem = activeMissCount(partItems(session.part));
-          if (rem === 0) return `<div class="card"><strong class="pass">Καθάρισες όλα τα ενεργά λάθη αυτής της ενότητας!</strong></div><div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">5 τυχαίες</button><button class="btn ghost" id="again-10" type="button">10 τυχαίες</button></div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
-          return `<div class="stack"><div class="row-btns"><button class="btn" id="again-5" type="button">Άλλα ${Math.min(5, rem)} λάθη</button>${rem > 5 ? `<button class="btn ghost" id="again-10" type="button">Άλλα ${Math.min(10, rem)} λάθη</button>` : ""}</div><button class="btn ghost" id="home" type="button">Αρχική</button></div>`;
-        })() : `<div class="stack">
-          <div class="row-btns">
-            <button class="btn" id="again-5" type="button">${session.mode === "chapter" ? "Άλλες 5 (ίδιο κεφ.)" : "Άλλες 5"}</button>
-            <button class="btn ghost" id="again-10" type="button">${session.mode === "chapter" ? "Άλλες 10 (ίδιο κεφ.)" : "Άλλες 10"}</button>
-          </div>
-          <button class="btn ghost" id="home" type="button">Αρχική</button>
-        </div>`}`;
+        ${contHtml}`;
       bindImageZoom();
-      const sp = session.part || activePart();
-      const sCh = session.mode === "chapter" && session.chapterSheet ? CHAPTERS.find((c) => c.part === sp && c.sheet === session.chapterSheet) : null;
       const a5 = document.querySelector("#again-5");
       const a10 = document.querySelector("#again-10");
       if (session.mode === "misses") {
-        const rem = activeMissCount(partItems(sp));
-        if (rem > 0) {
+        if (endMisses > 0) {
           if (a5) a5.onclick = () => startMisses(5, sp);
           if (a10) a10.onclick = () => startMisses(10, sp);
         } else {
-          if (a5) a5.onclick = () => startRandom(5, sp);
-          if (a10) a10.onclick = () => startRandom(10, sp);
+          if (a5) a5.onclick = () => startFresh(5, sp);
+          if (a10) a10.onclick = () => startRandom(5, sp);
         }
-      } else if (sCh) {
-        if (a5) a5.onclick = () => startChapter(sCh, 5);
-        if (a10) a10.onclick = () => startChapter(sCh, 10);
+      } else if (session.mode === "fresh") {
+        if (remFresh > 0) {
+          if (a5) a5.onclick = () => startFresh(5, sp);
+          if (a10) a10.onclick = () => startFresh(10, sp);
+        } else {
+          if (a5) a5.onclick = () => startMisses(5, sp);
+          if (a10) a10.onclick = () => startRandom(5, sp);
+        }
+      } else if (session.mode === "chapter-misses" && sCh) {
+        if (chMissRem > 0) {
+          if (a5) a5.onclick = () => startChapter(sCh, 5, "misses");
+          if (a10) a10.onclick = () => startChapter(sCh, 10, "misses");
+        } else if (a5) {
+          a5.onclick = () => startChapter(sCh, 5, chFreshRem > 0 ? "fresh" : "mix");
+        }
+      } else if (session.mode === "chapter-fresh" && sCh) {
+        if (chFreshRem > 0) {
+          if (a5) a5.onclick = () => startChapter(sCh, 5, "fresh");
+          if (a10) a10.onclick = () => startChapter(sCh, 10, "fresh");
+        } else if (a5) {
+          a5.onclick = () => startChapter(sCh, 5, chMissRem > 0 ? "misses" : "mix");
+        }
+      } else if (session.mode === "chapter" && sCh) {
+        if (a5) a5.onclick = () => startChapter(sCh, 5, "mix");
+        if (a10) a10.onclick = () => startChapter(sCh, 10, "mix");
       } else {
         if (a5) a5.onclick = () => session.mode === "quiz5" ? startAnalogic5(sp) : startRandom(5, sp);
         if (a10) a10.onclick = () => startRandom(10, sp);
@@ -1711,7 +1852,7 @@
       });
       app.querySelectorAll("[data-ch]").forEach((b) => b.onclick = () => {
         const st = ranked[Number(b.dataset.ch)];
-        startChapter(st.ch, Number(b.dataset.n));
+        startChapter(st.ch, Number(b.dataset.n), "mix");
       });
       const sm5 = document.querySelector("#st-m5");
       if (sm5) sm5.onclick = () => startMisses(5);
@@ -1773,7 +1914,7 @@
       document.querySelector("#reset").onclick = () => {
         if (!confirm("Να σβηστούν ΟΛΕΣ οι απαντήσεις, τα τεστ και τα flags από αυτό το κινητό;")) return;
         if (!confirm("Είσαι σίγουρος; Η ενέργεια δεν αναιρείται.")) return;
-        db = { answers: {}, exams: [], flags: {}, daily: {}, activePaper: "np", sessions: 0, chapterBatch: 10, tourReleased: true, missBatchMigrated: true, v10Migrated: true, v12DailyMigrated: true };
+        db = { answers: {}, exams: [], flags: {}, daily: {}, activePaper: "np", sessions: 0, chapterBatch: 10, chapterMode: "mix", tourReleased: true, missBatchMigrated: true, v10Migrated: true, v12DailyMigrated: true };
         save();
         session = null;
         exam = null;
@@ -1848,6 +1989,8 @@
             firstSeen: db.liveSession.firstSeen || {},
             missedItems: Array.isArray(db.liveSession.missedItems) ? db.liveSession.missedItems : [],
             fixedInRetry: db.liveSession.fixedInRetry || 0,
+            startMisses: typeof db.liveSession.startMisses === "number" ? db.liveSession.startMisses : activeMissCount(partItems(db.liveSession.part || (queue[0] ? queue[0].part : "np"))),
+            startSeen: typeof db.liveSession.startSeen === "number" ? db.liveSession.startSeen : seenCount(partItems(db.liveSession.part || (queue[0] ? queue[0].part : "np"))),
             pick: matchesCurrent ? db.liveSession.pick : null,
             note: matchesCurrent ? (db.liveSession.note || "") : "",
             whyText: matchesCurrent ? (db.liveSession.whyText || "") : "",
